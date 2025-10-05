@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Bloc de Notas - App</title>
+  <!-- Usamos Tailwind CDN para estilos rápidos (opcional). -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <style>
+    /* Pequeños ajustes adicionales */
+    .note-item { transition: background-color .15s; }
+    .note-item:hover { background-color: rgba(0,0,0,0.03); }
+    .editor { min-height: 300px; }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900">
+  <div class="max-w-6xl mx-auto p-6">
+    <header class="flex items-center justify-between mb-6">
+      <h1 class="text-2xl font-extrabold">Bloc de Notas</h1>
+      <div class="flex gap-2">
+        <button id="btnExport" class="px-3 py-2 bg-indigo-600 text-white rounded-md">Exportar JSON</button>
+        <button id="btnImport" class="px-3 py-2 bg-emerald-600 text-white rounded-md">Importar JSON</button>
+        <input id="fileInput" type="file" accept="application/json" class="hidden" />
+      </div>
+    </header>
+
+    <main class="grid grid-cols-1 md:grid-cols-3 gap-6">
+      <!-- Columna de lista -->
+      <section class="col-span-1">
+        <div class="mb-4">
+          <div class="flex gap-2">
+            <input id="search" placeholder="Buscar notas o etiquetas..." class="flex-1 px-3 py-2 rounded border" />
+            <button id="btnNew" class="px-3 py-2 bg-blue-600 text-white rounded-md">+ Nueva</button>
+          </div>
+        </div>
+
+        <div class="mb-4">
+          <label class="text-sm text-slate-600">Filtrar por etiqueta (coma separadas):</label>
+          <input id="tagFilter" placeholder="ej: trabajo,ideas" class="w-full px-3 py-2 rounded border" />
+        </div>
+
+        <div id="notesList" class="space-y-2 overflow-y-auto max-h-[60vh]"></div>
+      </section>
+
+      <!-- Columna de editor -->
+      <section class="md:col-span-2 bg-white p-4 rounded shadow">
+        <div class="flex items-center gap-3 mb-3">
+          <input id="noteTitle" placeholder="Título de la nota" class="flex-1 px-3 py-2 border rounded" />
+          <input id="noteTags" placeholder="etiquetas (coma separadas)" class="w-48 px-3 py-2 border rounded" />
+          <select id="noteColor" class="px-2 py-2 border rounded">
+            <option value="">Color</option>
+            <option value="#fff">Blanco</option>
+            <option value="#fffbeb">Amarillo</option>
+            <option value="#eef2ff">Lila</option>
+            <option value="#eefcf6">Verde claro</option>
+          </select>
+        </div>
+
+        <div class="flex gap-3 mb-3">
+          <button id="btnTogglePreview" class="px-3 py-2 border rounded">Vista previa</button>
+          <button id="btnSave" class="px-3 py-2 bg-sky-600 text-white rounded">Guardar</button>
+          <button id="btnDelete" class="px-3 py-2 bg-red-600 text-white rounded">Eliminar</button>
+          <button id="btnClearAll" class="px-3 py-2 bg-red-200 text-red-800 rounded">Borrar todo</button>
+        </div>
+
+        <div class="grid md:grid-cols-2 gap-4">
+          <textarea id="noteBody" class="editor p-3 border rounded resize-y" placeholder="Escribe tu nota aquí con Markdown disponible..."></textarea>
+          <div id="preview" class="p-3 border rounded prose max-h-[60vh] overflow-y-auto hidden"></div>
+        </div>
+
+        <div class="mt-4 text-sm text-slate-600">Consejo: puedes usar sintaxis Markdown (encabezados, listas, **negrita**, _cursiva_, `código`).</div>
+      </section>
+    </main>
+
+    <footer class="mt-6 text-xs text-slate-500">Guardado automático en LocalStorage. Exporta a JSON para copia de seguridad.</footer>
+  </div>
+
+  <script>
+    // Modelo de nota
+    function makeNote(id){
+      return { id, title: 'Nota nueva', body: '', tags: [], color: '', updated: Date.now() };
+    }
+
+    // Almacenamiento
+    const STORAGE_KEY = 'bloc_de_notas_v1';
+    let notes = [];
+    let currentId = null;
+
+    // Elementos
+    const notesList = document.getElementById('notesList');
+    const btnNew = document.getElementById('btnNew');
+    const btnSave = document.getElementById('btnSave');
+    const btnDelete = document.getElementById('btnDelete');
+    const btnTogglePreview = document.getElementById('btnTogglePreview');
+    const btnExport = document.getElementById('btnExport');
+    const btnImport = document.getElementById('btnImport');
+    const fileInput = document.getElementById('fileInput');
+    const noteTitle = document.getElementById('noteTitle');
+    const noteBody = document.getElementById('noteBody');
+    const noteTags = document.getElementById('noteTags');
+    const noteColor = document.getElementById('noteColor');
+    const preview = document.getElementById('preview');
+    const search = document.getElementById('search');
+    const tagFilter = document.getElementById('tagFilter');
+    const btnClearAll = document.getElementById('btnClearAll');
+
+    // Cargar
+    function load(){
+      try{
+        const raw = localStorage.getItem(STORAGE_KEY);
+        notes = raw ? JSON.parse(raw) : [];
+      }catch(e){ notes = []; }
+      if(notes.length>0){ currentId = notes[0].id; }
+      renderList();
+      loadCurrent();
+    }
+
+    function saveAll(){
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(notes));
+    }
+
+    function renderList(){
+      const q = search.value.trim().toLowerCase();
+      const tagQuery = tagFilter.value.split(',').map(t=>t.trim().toLowerCase()).filter(Boolean);
+      notesList.innerHTML = '';
+      const sorted = [...notes].sort((a,b)=>b.updated - a.updated);
+      sorted.forEach(n=>{
+        // filtro por busqueda y tags
+        if(q){
+          const hay = (n.title + ' ' + n.body + ' ' + (n.tags||[]).join(' ')).toLowerCase();
+          if(!hay.includes(q)) return;
+        }
+        if(tagQuery.length){
+          const ntags = (n.tags||[]).map(t=>t.toLowerCase());
+          if(!tagQuery.every(t=>ntags.includes(t))) return;
+        }
+
+        const div = document.createElement('div');
+        div.className = 'note-item p-2 rounded flex items-start gap-2 cursor-pointer';
+        if(n.id === currentId) div.classList.add('bg-slate-100');
+        div.style.backgroundColor = n.color || '';
+        div.innerHTML = `
+          <div class="flex-1">
+            <div class="font-semibold">${escapeHtml(n.title || 'Sin título')}</div>
+            <div class="text-xs text-slate-500">${new Date(n.updated).toLocaleString()}</div>
+            <div class="text-xs text-slate-600 mt-1">${(n.tags||[]).slice(0,4).map(t=>'<span class="px-1 py-0.5 rounded bg-slate-100 mr-1">'+escapeHtml(t)+'</span>').join('')}</div>
+          </div>
+        `;
+        div.addEventListener('click',()=>{ currentId = n.id; loadCurrent(); renderList(); });
+        notesList.appendChild(div);
+      });
+      if(notesList.children.length===0){ notesList.innerHTML = '<div class="text-slate-500">No hay notas.</div>'; }
+    }
+
+    function loadCurrent(){
+      const n = notes.find(x=>x.id===currentId) || notes[0] || null;
+      if(!n){ noteTitle.value=''; noteBody.value=''; noteTags.value=''; noteColor.value=''; preview.innerHTML=''; return; }
+      noteTitle.value = n.title || '';
+      noteBody.value = n.body || '';
+      noteTags.value = (n.tags||[]).join(', ');
+      noteColor.value = n.color || '';
+      preview.innerHTML = marked.parse(n.body || '');
+      document.querySelector('section.md\\:col-span-2')?.scrollIntoView({behavior:'smooth'});
+    }
+
+    function upsertCurrent(){
+      if(!currentId){
+        const id = 'n_' + Date.now();
+        const n = makeNote(id);
+        notes.unshift(n);
+        currentId = id;
+      }
+      const n = notes.find(x=>x.id===currentId);
+      if(!n) return;
+      n.title = noteTitle.value;
+      n.body = noteBody.value;
+      n.tags = noteTags.value.split(',').map(t=>t.trim()).filter(Boolean);
+      n.color = noteColor.value;
+      n.updated = Date.now();
+      saveAll();
+      renderList();
+      preview.innerHTML = marked.parse(n.body || '');
+    }
+
+    // Utilidades
+    function escapeHtml(s){ return (s+'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'); }
+
+    // Eventos
+    btnNew.addEventListener('click',()=>{
+      const id = 'n_' + Date.now();
+      const n = makeNote(id);
+      notes.unshift(n);
+      currentId = id;
+      saveAll();
+      renderList();
+      loadCurrent();
+    });
+
+    btnSave.addEventListener('click',()=>{ upsertCurrent(); alert('Nota guardada.'); });
+    btnDelete.addEventListener('click',()=>{
+      if(!currentId) return; if(!confirm('¿Eliminar esta nota?')) return;
+      notes = notes.filter(x=>x.id!==currentId);
+      currentId = notes[0]?.id || null;
+      saveAll(); renderList(); loadCurrent();
+    });
+
+    btnClearAll.addEventListener('click',()=>{
+      if(!confirm('Borrar todas las notas del almacenamiento local? Esto no se puede deshacer.')) return;
+      notes = []; currentId = null; saveAll(); renderList(); loadCurrent();
+    });
+
+    noteBody.addEventListener('input',()=>{ preview.innerHTML = marked.parse(noteBody.value || ''); autosaveDraft(); });
+    noteTitle.addEventListener('input',autosaveDraft);
+    noteTags.addEventListener('input',autosaveDraft);
+    noteColor.addEventListener('change',autosaveDraft);
+
+    function autosaveDraft(){
+      // no crear nota hasta que el usuario guarde: sin embargo sincronizamos con la nota actual si existe
+      const n = notes.find(x=>x.id===currentId);
+      if(n){ n.title = noteTitle.value; n.body = noteBody.value; n.tags = noteTags.value.split(',').map(t=>t.trim()).filter(Boolean); n.color = noteColor.value; n.updated = Date.now(); saveAll(); renderList(); }
+    }
+
+    btnTogglePreview.addEventListener('click',()=>{
+      if(preview.classList.contains('hidden')){ preview.classList.remove('hidden'); } else { preview.classList.add('hidden'); }
+    });
+
+    // Export / Import
+    btnExport.addEventListener('click',()=>{
+      const blob = new Blob([JSON.stringify(notes, null, 2)], {type:'application/json'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = 'bloc_de_notas_backup_'+Date.now()+'.json'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    });
+
+    btnImport.addEventListener('click',()=> fileInput.click());
+    fileInput.addEventListener('change', async(e)=>{
+      const f = e.target.files[0]; if(!f) return;
+      try{
+        const text = await f.text();
+        const imported = JSON.parse(text);
+        if(!Array.isArray(imported)) throw new Error('Formato inválido');
+        // fusionar inteligentes: mantener existentes con mismos id
+        const map = new Map(notes.map(n=>[n.id,n]));
+        imported.forEach(n=>{ if(n.id && !map.has(n.id)) map.set(n.id,n); else if(n.id && map.has(n.id)) map.set(n.id, {...map.get(n.id), ...n}); });
+        notes = Array.from(map.values());
+        saveAll(); renderList(); loadCurrent();
+        alert('Importación completada.');
+      }catch(err){ alert('Error al importar: '+err.message); }
+    });
+
+    // Búsqueda y filtro
+    [search, tagFilter].forEach(el=> el.addEventListener('input', renderList));
+
+    // Inicial
+    load();
+  </script>
+</body>
+</html>
